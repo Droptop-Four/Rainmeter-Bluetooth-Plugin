@@ -468,3 +468,5 @@ FodyWeavers.xsd
 !/rmapi/**
 # Thumbnails the plugin saves while the example skin runs from the repo
 /BluetoothExampleSkin/img/
+# Local test tools, not published
+/tools/
