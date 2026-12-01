@@ -53,6 +53,7 @@ struct DeviceInfo {
 	bool isBluetoothLE;
 };
 
+wstring trim(const std::wstring& str);
 wstring getBluetoothStatus();
 void setBluetoothStatus(Measure* measure, RadioState targetState);
 void disableBluetooth(Measure* measure);

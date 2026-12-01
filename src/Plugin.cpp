@@ -155,50 +155,36 @@ PLUGIN_EXPORT double Update(void* data) {
   */
 PLUGIN_EXPORT void ExecuteBang(void* data, LPCWSTR args) {
 	Measure* measure = (Measure*)data;
-	if (measure->pluginRole == 2) {
-		if (_wcsicmp(args, L"UpdateDevices") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Updating devices");
-			updateDevices(measure);
-		} else {
-			RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] Invalid bang: %s for selected Plugin Role %s", args, measure->pluginRole);
-		}
-	} else if (measure->pluginRole == 1) {
-		if (_wcsicmp(args, L"DisableBluetooth") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Disabling Bluetooth adapter");
-			disableBluetooth(measure);
-		} else if (_wcsicmp(args, L"EnableBluetooth") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Enabling Bluetooth adapter");
-			enableBluetooth(measure);
-		} else if (_wcsicmp(args, L"ToggleBluetooth") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Toggling Bluetooth adapter");
-			toggleBluetooth(measure);
-		} else if (_wcsicmp(args, L"UpdateBluetoothStatus") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Updating Bluetooth status");
-			updateBluetoothStatus(measure);
-		} else {
-			RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] Invalid bang: %s for selected Plugin Role %s", args, measure->pluginRole);
-		}
-	} else if (measure->pluginRole == 0) {
-		if (_wcsicmp(args, L"DisableBluetooth") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Disabling Bluetooth adapter");
-			disableBluetooth(measure);
-		} else if (_wcsicmp(args, L"EnableBluetooth") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Enabling Bluetooth adapter");
-			enableBluetooth(measure);
-		} else if (_wcsicmp(args, L"ToggleBluetooth") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Toggling Bluetooth adapter");
-			toggleBluetooth(measure);
-		} else if (_wcsicmp(args, L"UpdateDevices") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Updating devices");
-			updateDevices(measure);
-		} else if (_wcsicmp(args, L"UpdateBluetoothStatus") == 0) {
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Updating Bluetooth status");
-			updateBluetoothStatus(measure);
-		} else {
-			RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] Invalid bang: %s", args);
-		}
-	} else {
+
+	std::wstring bang = trim(args ? args : L"");
+
+	RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Bang: %s", bang.c_str());
+
+	if (measure->pluginRole < 0 || measure->pluginRole > 2) {
 		RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] Invalid plugin Role");
+		return;
+	}
+
+	bool adapterBangs = measure->pluginRole == 0 || measure->pluginRole == 1;
+	bool deviceBangs = measure->pluginRole == 0 || measure->pluginRole == 2;
+
+	if (adapterBangs && _wcsicmp(bang.c_str(), L"DisableBluetooth") == 0) {
+		RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Disabling Bluetooth adapter");
+		disableBluetooth(measure);
+	} else if (adapterBangs && _wcsicmp(bang.c_str(), L"EnableBluetooth") == 0) {
+		RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Enabling Bluetooth adapter");
+		enableBluetooth(measure);
+	} else if (adapterBangs && _wcsicmp(bang.c_str(), L"ToggleBluetooth") == 0) {
+		RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Toggling Bluetooth adapter");
+		toggleBluetooth(measure);
+	} else if (adapterBangs && _wcsicmp(bang.c_str(), L"UpdateBluetoothStatus") == 0) {
+		RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Updating Bluetooth status");
+		updateBluetoothStatus(measure);
+	} else if (deviceBangs && _wcsicmp(bang.c_str(), L"UpdateDevices") == 0) {
+		RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Updating devices");
+		updateDevices(measure);
+	} else {
+		RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] Invalid bang for selected Plugin Role %d: %s", measure->pluginRole, args ? args : L"");
 	}
 }
 
