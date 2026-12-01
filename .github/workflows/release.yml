@@ -1,7 +1,7 @@
 name: Release
 
-# Push a tag like v0.1.1.1 to build the plugin and create a draft GitHub release
-# with the DLL zip and the example .rmskin. Check the notes, then publish it.
+# Push a tag like v0.1.1.1 to build the plugin and publish a GitHub release
+# with the DLL zip and the example .rmskin, and GitHub's generated notes.
 on:
   push:
     tags:
@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Check out the tagged commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Read the version from the tag
         id: version
@@ -35,7 +35,7 @@ jobs:
         shell: powershell
         run: .\Scripts\build.ps1 .\BluetoothPlugin.sln ${{ steps.version.outputs.version }}
 
-      - name: Create the draft release
+      - name: Create the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,5 +45,4 @@ jobs:
             "build\RainmeterBluetoothPlugin_${version}_x86_x64_dll.zip" `
             "build\BluetoothExampleSkin_${version}.rmskin" `
             --title "${{ github.ref_name }}" `
-            --generate-notes `
-            --draft
+            --generate-notes
