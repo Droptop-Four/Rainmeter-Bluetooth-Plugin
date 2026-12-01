@@ -466,3 +466,5 @@ FodyWeavers.xsd
 
 # Do not ignore files in rmapi folder
 !/rmapi/**
+# Thumbnails the plugin saves while the example skin runs from the repo
+/BluetoothExampleSkin/img/

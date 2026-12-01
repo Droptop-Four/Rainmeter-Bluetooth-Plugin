@@ -3,171 +3,180 @@
     Rainmeter Bluetooth Plugin Example Script
 
     Author: Droptop Four - Bunz
-    Version: 0.1.0.8
-    Date: 2025
     Description: Example script to demonstrate the use of the Bluetooth plugin for Rainmeter.
     License: GNU GENERAL PUBLIC LICENSE 3.0
+
+    Every second it reads the two section variables of the plugin,
+    [&BluetoothStatusMeasure:BluetoothStatus()] and [&BluetoothDevicesMeasure:AvailableDevices()],
+    and when they change it fills the variables shown by the skin.
 --]]
 
+SLOTS = 3 -- devices shown per page (Device1..Device3 meters in Example.ini)
+
 function Initialize()
-    _Populate(1, 2)
-
-    SKIN:Bang("!SetVariable", "PageNumber", 0)
-    SKIN:Bang("!SetVariable", "PageDevice1", 1)
-    SKIN:Bang("!SetVariable", "PageDevice2", 2)
+    Page = 0
+    Devices = {}
+    LastStatus = nil
+    LastDevices = nil
+    Thumbnails = {} -- thumbnail path shown in each slot ("" = none yet)
 end
 
-function RefreshStatus()
-    local Status = tonumber(SKIN:ReplaceVariables('[&BluetoothDevicesMeasure:BluetoothStatus()]'))
-    local OldStatus = tonumber(SKIN:GetVariable('Status'))
-
-    if (OldStatus ~= Status) then
-        SKIN:Bang("!SetVariable", "Status", Status)
-        SKIN:Bang("!WriteKeyValue", "Variables", "Status", string.format('%s', Status), "Example.ini")
+function Update()
+    local Status = SKIN:ReplaceVariables('[&BluetoothStatusMeasure:BluetoothStatus()]')
+    if (Status ~= LastStatus) then
+        LastStatus = Status
+        _ShowStatus(Status)
     end
-end
 
-function Refresh()
     local DevicesString = SKIN:ReplaceVariables('[&BluetoothDevicesMeasure:AvailableDevices()]')
-    local OldDevicesString = SKIN:GetVariable('Devices')
-    local Status = tonumber(SKIN:GetVariable('Status'))
+    if (DevicesString ~= LastDevices) then
+        LastDevices = DevicesString
+        Devices = _ParseDevices(DevicesString)
+        _ShowDevices()
+    end
 
-    if ((OldDevicesString ~= DevicesString) and (DevicesString ~= "") and (Status ~= 0)) then
-        SKIN:Bang("!SetVariable", "Devices", DevicesString)
-        SKIN:Bang("!WriteKeyValue", "Variables", "Devices", string.format('%s', DevicesString), "Example.ini")
+    -- The plugin saves the thumbnails in the background, after the list: pick them up when they appear
+    _ShowThumbnails()
+end
 
-        _Populate(1, 2)
-
-        SKIN:Bang("!SetVariable", "PageNumber", 0)
-        SKIN:Bang("!SetVariable", "PageDevice1", 1)
-        SKIN:Bang("!SetVariable", "PageDevice2", 2)
-
-        local Devices = _DivideDevices(DevicesString)
-
-        SKIN:Bang("!SetVariable", "DevicesNumber", #Devices)
-        SKIN:Bang("!WriteKeyValue", "Variables", "DevicesNumber", string.format('%s', #Devices), "Example.ini")
+function PageNext()
+    if ((Page + 1) * SLOTS < #Devices) then
+        Page = Page + 1
+        _ShowDevices()
     end
 end
 
-function PageDown()
-    local PageNumber = tonumber(SKIN:GetVariable('PageNumber'))
-    if (PageNumber > 0) then
-        PageNumber = PageNumber - 1
-        local PageDevice1 = PageNumber + 1
-        local PageDevice2 = PageNumber + 2
-        SKIN:Bang("!SetVariable", "PageNumber", PageNumber)
-        SKIN:Bang("!SetVariable", "PageDevice1", PageDevice1)
-        SKIN:Bang("!SetVariable", "PageDevice2", PageDevice2)
-
-        _Populate(PageDevice1, PageDevice2)
-    end
-end
-
-function PageUp()
-    local PageNumber = tonumber(SKIN:GetVariable('PageNumber'))
-    local DevicesNumber = SKIN:GetVariable('DevicesNumber')
-    if (PageNumber < (tonumber(DevicesNumber) - 2)) then
-        PageNumber = PageNumber + 1
-        local PageDevice1 = PageNumber + 1
-        local PageDevice2 = PageNumber + 2
-        SKIN:Bang("!SetVariable", "PageNumber", PageNumber)
-        SKIN:Bang("!SetVariable", "PageDevice1", PageDevice1)
-        SKIN:Bang("!SetVariable", "PageDevice2", PageDevice2)
-
-        _Populate(PageDevice1, PageDevice2)
+function PagePrevious()
+    if (Page > 0) then
+        Page = Page - 1
+        _ShowDevices()
     end
 end
 
 ---- [Private functions] ----
 
-function _Populate(PageDevice1, PageDevice2)
-    local DevicesStr = SKIN:GetVariable('Devices')
-
-    local Devices = _DivideDevices(DevicesStr)
-
-    local Device1 = _DivideItems(Devices[PageDevice1])
-    local Device1Name = Device1[1]
-    SKIN:Bang("!SetVariable", "Device1Name", Device1Name)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1Name", string.format('%s', Device1Name), "Example.ini")
-    local Device1Address = Device1[2]
-    SKIN:Bang("!SetVariable", "Device1Address", Device1Address)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1Address", string.format('%s', Device1Address), "Example.ini")
-    local Device1Id = Device1[3]
-    SKIN:Bang("!SetVariable", "Device1Id", Device1Id)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1Id", string.format('%s', Device1Id), "Example.ini")
-    local Device1Connected = Device1[4]
-    SKIN:Bang("!SetVariable", "Device1Connected", Device1Connected)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1Connected", string.format('%s', Device1Connected), "Example.ini")
-    local Device1Paired = Device1[5]
-    SKIN:Bang("!SetVariable", "Device1Paired", Device1Paired)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1Paired", string.format('%s', Device1Paired), "Example.ini")
-    local Device1CanPair = Device1[6]
-    SKIN:Bang("!SetVariable", "Device1CanPair", Device1CanPair)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1CanPair", string.format('%s', Device1CanPair), "Example.ini")
-    local Device1MajorCategory = Device1[7]
-    SKIN:Bang("!SetVariable", "Device1MajorCategory", Device1MajorCategory)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1MajorCategory", string.format('%s', Device1MajorCategory), "Example.ini")
-    local Device1MinorCategory = Device1[8]
-    SKIN:Bang("!SetVariable", "Device1MinorCategory", Device1MinorCategory)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1MinorCategory", string.format('%s', Device1MinorCategory), "Example.ini")
-    local Device1HasBatteryLevel = Device1[9]
-    SKIN:Bang("!SetVariable", "Device1HasBatteryLevel", Device1HasBatteryLevel)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1HasBatteryLevel", string.format('%s', Device1HasBatteryLevel), "Example.ini")
-    local Device1Battery = Device1[10]
-    SKIN:Bang("!SetVariable", "Device1Battery", Device1Battery)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1Battery", string.format('%s', Device1Battery), "Example.ini")
-    local Device1IsBLE = Device1[11]
-    SKIN:Bang("!SetVariable", "Device1IsBLE", Device1IsBLE)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device1IsBLE", string.format('%s', Device1IsBLE), "Example.ini")
-
-    local Device2 = _DivideItems(Devices[PageDevice2])
-    local Device2Name = Device2[1]
-    SKIN:Bang("!SetVariable", "Device2Name", Device2Name)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2Name", string.format('%s', Device2Name), "Example.ini")
-    local Device2Address = Device2[2]
-    SKIN:Bang("!SetVariable", "Device2Address", Device2Address)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2Address", string.format('%s', Device2Address), "Example.ini")
-    local Device2Id = Device2[3]
-    SKIN:Bang("!SetVariable", "Device2Id", Device2Id)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2Id", string.format('%s', Device2Id), "Example.ini")
-    local Device2Connected = Device2[4]
-    SKIN:Bang("!SetVariable", "Device2Connected", Device2Connected)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2Connected", string.format('%s', Device2Connected), "Example.ini")
-    local Device2Paired = Device2[5]
-    SKIN:Bang("!SetVariable", "Device2Paired", Device2Paired)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2Paired", string.format('%s', Device2Paired), "Example.ini")
-    local Device2CanPair = Device2[6]
-    SKIN:Bang("!SetVariable", "Device2CanPair", Device2CanPair)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2CanPair", string.format('%s', Device2CanPair), "Example.ini")
-    local Device2MajorCategory = Device2[7]
-    SKIN:Bang("!SetVariable", "Device2MajorCategory", Device2MajorCategory)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2MajorCategory", string.format('%s', Device2MajorCategory), "Example.ini")
-    local Device2MinorCategory = Device2[8]
-    SKIN:Bang("!SetVariable", "Device2MinorCategory", Device2MinorCategory)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2MinorCategory", string.format('%s', Device2MinorCategory), "Example.ini")
-    local Device2HasBatteryLevel = Device2[9]
-    SKIN:Bang("!SetVariable", "Device2HasBatteryLevel", Device2HasBatteryLevel)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2HasBatteryLevel", string.format('%s', Device2HasBatteryLevel), "Example.ini")
-    local Device2Battery = Device2[10]
-    SKIN:Bang("!SetVariable", "Device2Battery", Device2Battery)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2Battery", string.format('%s', Device2Battery), "Example.ini")
-    local Device2IsBLE = Device2[11]
-    SKIN:Bang("!SetVariable", "Device2IsBLE", Device2IsBLE)
-    SKIN:Bang("!WriteKeyValue", "Variables", "Device2IsBLE", string.format('%s', Device2IsBLE), "Example.ini")
+-- Points DeviceNThumbnail at img\<name>_thumbnail.jpg only once that file exists:
+-- an Image meter with a missing file logs an error on every update, an empty ImageName doesn't
+function _ShowThumbnails()
+    local Changed = false
+    for Slot = 1, SLOTS do
+        local Device = Devices[Page * SLOTS + Slot]
+        local Path = ""
+        if (Device) then
+            Path = SKIN:GetVariable("CURRENTPATH") .. "img\\" .. Device.Name .. "_thumbnail.jpg"
+            local File = io.open(Path, "rb")
+            if (File) then File:close() else Path = "" end
+        end
+        if (Thumbnails[Slot] ~= Path) then
+            Thumbnails[Slot] = Path
+            SKIN:Bang("!SetVariable", "Device" .. Slot .. "Thumbnail", Path)
+            SKIN:Bang("!UpdateMeter", "Device" .. Slot .. "Thumbnail")
+            Changed = true
+        end
+    end
+    if (Changed) then SKIN:Bang("!Redraw") end
 end
 
-function _DivideDevices(DevicesStr)
+function _ShowStatus(Status)
+    if (Status == "1") then
+        SKIN:Bang("!SetVariable", "StatusText", "On")
+        SKIN:Bang("!SetVariable", "StatusColor", SKIN:GetVariable("OnColor"))
+    elseif (Status == "0") then
+        SKIN:Bang("!SetVariable", "StatusText", "Off")
+        SKIN:Bang("!SetVariable", "StatusColor", SKIN:GetVariable("OffColor"))
+    else
+        SKIN:Bang("!SetVariable", "StatusText", "Unknown")
+        SKIN:Bang("!SetVariable", "StatusColor", SKIN:GetVariable("DimColor"))
+    end
+    SKIN:Bang("!UpdateMeter", "AdapterStatus")
+    SKIN:Bang("!Redraw")
+end
+
+function _ShowDevices()
+    local Pages = math.max(1, math.ceil(#Devices / SLOTS))
+    if (Page >= Pages) then Page = Pages - 1 end
+
+    for Slot = 1, SLOTS do
+        local Device = Devices[Page * SLOTS + Slot]
+        local Group = "Device" .. Slot
+        if (Device) then
+            SKIN:Bang("!SetVariable", Group .. "Name", Device.Name)
+            SKIN:Bang("!SetVariable", Group .. "Address", Device.Address)
+            SKIN:Bang("!SetVariable", Group .. "Id", Device.Id)
+            SKIN:Bang("!SetVariable", Group .. "Info", _DeviceInfo(Device))
+            SKIN:Bang("!ShowMeterGroup", Group)
+        else
+            SKIN:Bang("!HideMeterGroup", Group)
+        end
+    end
+
+    SKIN:Bang("!SetVariable", "DevicesTitle", "Devices (" .. #Devices .. ")")
+    SKIN:Bang("!SetVariable", "PageText", "Page " .. (Page + 1) .. "/" .. Pages)
+    if (#Devices == 0) then SKIN:Bang("!ShowMeterGroup", "Empty") else SKIN:Bang("!HideMeterGroup", "Empty") end
+    if (Pages > 1) then SKIN:Bang("!ShowMeterGroup", "Pages") else SKIN:Bang("!HideMeterGroup", "Pages") end
+
+    -- Background height: header (152) + 46 per shown device (or the empty text);
+    -- with more pages it keeps the full height, the page buttons sit at Y=290 below the 3 slots
+    local Shown = math.min(SLOTS, #Devices - Page * SLOTS)
+    local Height = 152 + math.max(Shown * 46, 30)
+    if (Pages > 1) then Height = 152 + SLOTS * 46 + 34 end
+    SKIN:Bang("!SetVariable", "BackgroundHeight", Height)
+
+    SKIN:Bang("!UpdateMeter", "*")
+    SKIN:Bang("!Redraw")
+end
+
+-- "Connected, Paired, BLE, Mouse, Battery 40%"
+function _DeviceInfo(Device)
+    local Info = {}
+    table.insert(Info, Device.Connected == "1" and "Connected" or "Not connected")
+    table.insert(Info, Device.Paired == "1" and "Paired" or "Not paired")
+    table.insert(Info, Device.IsBLE == "1" and "BLE" or "Classic")
+    if (Device.MinorCategory ~= "" and Device.MinorCategory ~= "Unknown") then
+        table.insert(Info, Device.MinorCategory)
+    end
+    if (Device.HasBatteryLevel == "1") then
+        table.insert(Info, "Battery " .. Device.Battery .. "%")
+    end
+    return table.concat(Info, ", ")
+end
+
+-- Devices are separated by ';', the fields of a device by '|':
+-- name|address|id|connected|paired|can_pair|major_category|minor_category|has_battery_level|battery|is_ble
+function _ParseDevices(DevicesString)
     local Devices = {}
-    for section in DevicesStr:gmatch("[^;]+") do
-        table.insert(Devices, section)
+    for DeviceString in DevicesString:gmatch("[^;]+") do
+        local Fields = _Split(DeviceString, "|")
+        if (#Fields >= 11) then
+            table.insert(Devices, {
+                Name = Fields[1],
+                Address = Fields[2],
+                Id = Fields[3],
+                Connected = Fields[4],
+                Paired = Fields[5],
+                CanPair = Fields[6],
+                MajorCategory = Fields[7],
+                MinorCategory = Fields[8],
+                HasBatteryLevel = Fields[9],
+                Battery = Fields[10],
+                IsBLE = Fields[11],
+            })
+        end
     end
     return Devices
 end
 
-function _DivideItems(DeviceStr)
-    local Device = {}
-    for section in DeviceStr:gmatch("[^|]+") do
-        table.insert(Device, section)
+-- Splits keeping empty fields, so the field positions never shift
+function _Split(Text, Separator)
+    local Fields = {}
+    local Start = 1
+    while true do
+        local Position = Text:find(Separator, Start, true)
+        if (not Position) then
+            table.insert(Fields, Text:sub(Start))
+            return Fields
+        end
+        table.insert(Fields, Text:sub(Start, Position - 1))
+        Start = Position + 1
     end
-    return Device
 end
