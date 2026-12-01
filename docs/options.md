@@ -102,7 +102,7 @@ This example saves the list of devices in a file in `#CURRENTPATH#\Devices.txt`.
 
 ## ThumbnailsFolder
 
-The path of the folder you want to save devices thumbnails to.
+The path of the folder you want to save devices thumbnails to. The folder is created if it doesn't exist.
 
 The thumbnails are managed by Windows, and are a visual representation of the [#major-category](section-variables.md#major-category "mention") or of the [#minor-category](section-variables.md#minor-category "mention") of the device if present.
 

@@ -1152,6 +1152,10 @@ void saveThumbnailInFolder(const std::shared_ptr<WorkerContext>& ctx, winrt::hst
 		fileName += L"_thumbnail.jpg";
 		std::filesystem::path filePath = std::filesystem::path(ctx->thumbnailsFolder) / fileName;
 
+		// Create the folder if it doesn't exist yet
+		std::error_code folderError;
+		std::filesystem::create_directories(filePath.parent_path(), folderError);
+
 		std::ofstream file(filePath, std::ios::binary);
 		if (file.is_open()) {
 			auto reader = DataReader::FromBuffer(buffer);
