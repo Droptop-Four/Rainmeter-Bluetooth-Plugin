@@ -99,6 +99,28 @@ If you want to help you are encouraged to fork the repo and do your changes, the
 
 If you want to suggest a feature or report a bug, please open an issue!
 
+### Building from source
+
+To build the plugin from source you need the MSVC v143 build tools: Visual Studio 2022 with the "Desktop development with C++" workload, or Visual Studio 2026 with the "MSVC v143 - VS 2022 C++ x64/x86 build tools" individual component.
+
+You can then use the script `Scripts\build.ps1` to build the plugin, passing the solution and the new version:
+
+```powershell
+.\Scripts\build.ps1 .\BluetoothPlugin.sln 0.1.0.9
+```
+
+The script:
+
+- writes the version into `src\BluetoothPlugin.rc`;
+- builds the x86 and x64 versions of the plugin into `build\Release\32-bit` and `build\Release\64-bit`;
+- creates `build\RainmeterBluetoothPlugin_<version>_x86_x64_dll.zip` with both DLLs;
+- creates `build\BluetoothExampleSkin_<version>.rmskin`, the example skin package with both DLLs and the version set in the skin metadata.
+
+Options:
+
+- `-NoZip` (or `--no-zip`): skip the DLL zip (the `.rmskin` is still created).
+- `-Fast` (or `-F`, `--fast`): build only x64 and skip both the zip and the `.rmskin`, for quick local testing.
+
 ## License
 
 This project is licensed under the GPL-3.0 License - see the [LICENSE](LICENSE) file for details.
