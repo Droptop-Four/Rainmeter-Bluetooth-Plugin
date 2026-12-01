@@ -6,6 +6,8 @@
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
 #include <sstream>
 #include <mutex>
 #include <string>
@@ -35,6 +37,7 @@ using namespace Windows::Storage::Streams;
 using namespace Windows::Storage;
 
 class Measure;
+struct WorkerContext;
 
 struct DeviceInfo {
 	std::wstring name;
@@ -60,6 +63,10 @@ void updateBluetoothStatus(Measure* measure);
 std::tuple<std::wstring, std::wstring> findBLCategory(BluetoothMajorClass majorClass, BluetoothMinorClass minorClass);
 std::tuple<std::wstring, std::wstring> findBLECategory(uint16_t Category, uint16_t SubCategory);
 std::tuple<bool, int8_t> fetchBatteryLevel(BluetoothLEDevice device);
-void saveThumbnailInFolder(Measure* measure, winrt::hstring deviceId);
-std::unordered_map<uint64_t, DeviceInfo> listBluetoothDevices(Measure* measure);
+void saveThumbnailInFolder(const std::shared_ptr<WorkerContext>& ctx, winrt::hstring deviceId);
+std::unordered_map<uint64_t, DeviceInfo> listBluetoothDevices(const std::shared_ptr<WorkerContext>& ctx);
 void updateDevices(Measure* measure);
+
+bool startWorker(std::function<void()> fn);
+void workerLog(const std::shared_ptr<WorkerContext>& ctx, int level, LPCWSTR format, ...);
+

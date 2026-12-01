@@ -12,12 +12,20 @@ using namespace Windows::Foundation::Collections;
 using namespace Windows::Foundation;
 using namespace Windows::Storage::Streams;
 using namespace Windows::Storage;
+using namespace Windows::Devices::Bluetooth::GenericAttributeProfile;
 
 HINSTANCE MODULE_INSTANCE;
 
 // ------------ [Global Variables] ------------
 #pragma region GlobalVariables
 
+// Data shared by all the measures of all the skins that use the plugin (a skin
+// can read BluetoothStatus() from a different measure than the one updating it).
+// Worker threads publish into it and the main thread reads from it, always under
+// sharedMutex; never hand Rainmeter a pointer into these strings, copy them into
+// a per-measure buffer instead (see AvailableDevices/BluetoothStatus).
+std::mutex sharedMutex;
+int liveMeasures = 0;
 std::unordered_map<uint64_t, DeviceInfo> deviceMap;
 std::mutex bluetoothOperationMutex;
 
@@ -71,6 +79,9 @@ PLUGIN_EXPORT void Initialize(void** data, void* rm) {
 	Measure* measure = new Measure(rm);
 	*data = measure;
 	measure->Initialize();
+
+	std::lock_guard<std::mutex> lock(sharedMutex);
+	++liveMeasures;
 }
 
 /**
@@ -116,6 +127,7 @@ PLUGIN_EXPORT double Update(void* data) {
 	measure->Execute(measure->updateAction.c_str());
 
 	if (measure->pluginRole == 1) {
+		std::lock_guard<std::mutex> lock(sharedMutex);
 		return _wtof(bluetoothStatus.c_str());
 	}
 	return 0.0;
@@ -202,10 +214,21 @@ PLUGIN_EXPORT void Finalize(void* data) {
 	RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Unloading");
 
 	// Clean up resources
+	measure->ctx->cancelled = true;
+
+	{
+		// Other measures (other Roles, other skins) still use the shared data:
+		// only clear it when the last measure goes away.
+		std::lock_guard<std::mutex> lock(sharedMutex);
+		if (--liveMeasures <= 0) {
+			liveMeasures = 0;
+			availableDevices.clear();
+			bluetoothStatus.clear();
+			deviceMap.clear();
+		}
+	}
+
 	delete measure;
-	availableDevices.clear();
-	bluetoothStatus.clear();
-	deviceMap.clear();
 }
 
 #pragma endregion
@@ -222,7 +245,12 @@ PLUGIN_EXPORT void Finalize(void* data) {
  * @return The list of devices as a formatted string. Each device is separated by ";" and the device details are separated by "|".
  */
 PLUGIN_EXPORT LPCWSTR AvailableDevices(void* data, const int argc, WCHAR* argv[]) {
-	return availableDevices.c_str();
+	Measure* measure = (Measure*)data;
+	{
+		std::lock_guard<std::mutex> lock(sharedMutex);
+		measure->devicesBuffer = availableDevices;
+	}
+	return measure->devicesBuffer.c_str();
 }
 
 /**
@@ -235,7 +263,107 @@ PLUGIN_EXPORT LPCWSTR AvailableDevices(void* data, const int argc, WCHAR* argv[]
  */
 PLUGIN_EXPORT LPCWSTR BluetoothStatus(void* data, const int argc, WCHAR* argv[]) {
 	Measure* measure = (Measure*)data;
-	return bluetoothStatus.c_str();
+	{
+		std::lock_guard<std::mutex> lock(sharedMutex);
+		measure->statusBuffer = bluetoothStatus;
+	}
+	return measure->statusBuffer.c_str();
+}
+
+#pragma endregion
+
+// ------------ [Worker Threads] ------------
+#pragma region WorkerThreads
+
+namespace {
+	struct WorkerTask {
+		std::function<void()> fn;
+		HMODULE module;
+	};
+
+	DWORD WINAPI workerThreadProc(LPVOID param) {
+		WorkerTask* task = static_cast<WorkerTask*>(param);
+		HMODULE module = task->module;
+
+		// One apartment per worker thread, set up once here (fresh thread, so it can't clash)
+		bool apartment = false;
+		try {
+			winrt::init_apartment(winrt::apartment_type::multi_threaded);
+			apartment = true;
+		} catch (...) {
+			RmLog(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Worker thread: init_apartment failed");
+		}
+
+		try {
+			task->fn();
+		} catch (...) {
+			RmLog(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Worker thread: unhandled exception");
+		}
+
+		// Release the captured state (shared_ptrs, WinRT objects) while the DLL is still mapped
+		delete task;
+		if (apartment) {
+			winrt::uninit_apartment();
+		}
+
+		// Drop the reference taken in startWorker and exit without returning into
+		// code that may be unmapped, if Rainmeter already released the plugin DLL.
+		FreeLibraryAndExitThread(module, 0);
+	}
+}
+
+/**
+ * Runs fn on a new background thread.
+ *
+ * The thread holds its own reference on Bluetooth.dll, so Rainmeter unloading the
+ * plugin (last measure finalized) can't unmap the code while the thread runs.
+ * fn must only capture copies and std::shared_ptr<WorkerContext>, never a Measure*.
+ *
+ * @return false if the thread could not be started (fn is not run)
+ */
+bool startWorker(std::function<void()> fn) {
+	HMODULE module = nullptr;
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&workerThreadProc), &module)) {
+		return false;
+	}
+
+	WorkerTask* task = new WorkerTask{ std::move(fn), module };
+	HANDLE thread = CreateThread(nullptr, 0, workerThreadProc, task, 0, nullptr);
+	if (!thread) {
+		delete task;
+		FreeLibrary(module);
+		return false;
+	}
+	CloseHandle(thread);
+	return true;
+}
+
+/**
+ * Logging for worker threads.
+ *
+ * Never uses the measure's rm: RmLog(rm, ...) dereferences the measure, which may
+ * already be deleted. RmLog(nullptr, ...) is safe (Rainmeter checks the section),
+ * so the measure's "Config - [Name]" is appended to the message instead.
+ */
+void workerLog(const std::shared_ptr<WorkerContext>& ctx, int level, LPCWSTR format, ...) {
+	va_list args;
+	va_start(args, format);
+	int length = _vscwprintf(format, args);
+	va_end(args);
+	if (length < 0) {
+		return;
+	}
+
+	std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1);
+	va_start(args, format);
+	_vsnwprintf_s(buffer.data(), buffer.size(), _TRUNCATE, format, args);
+	va_end(args);
+
+	std::wstring message = buffer.data();
+	if (ctx && !ctx->logSource.empty()) {
+		message += L" (" + ctx->logSource + L")";
+	}
+	RmLog(nullptr, level, message.c_str());
 }
 
 #pragma endregion
@@ -276,7 +404,7 @@ std::wstring trim(const std::wstring& str) {
  */
 wstring getBluetoothStatus() {
 	try {
-		init_apartment();
+		// Runs on worker threads only; the apartment is set up in workerThreadProc
 		Radio::RequestAccessAsync().get();
 		auto radios = Radio::GetRadiosAsync().get();
 		for (const auto& radio : radios) {
@@ -303,28 +431,32 @@ void setBluetoothStatus(Measure* measure, RadioState targetState) {
 		RmLogF(measure->rm, LOG_WARNING, L"[Bluetooth-Plugin] setBluetoothStatus operation is already running. If you often see this warning, consider increasing the update divider");
 		return;
 	}
-	std::thread setBluetoothStatusThread([measure, targetState]() {
+	std::shared_ptr<WorkerContext> ctx = measure->ctx;
+	bool started = startWorker([ctx, targetState]() {
 		try {
 			std::lock_guard<std::mutex> lock(bluetoothOperationMutex);
-			init_apartment();
 			Radio::RequestAccessAsync().get();
 			IVectorView<Radio> radios = Radio::GetRadiosAsync().get();
 			for (Radio const& radio : radios) {
 				if (radio.Kind() == RadioKind::Bluetooth) {
 					radio.SetStateAsync(targetState).get();
-					RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Bluetooth adapter state changed");
+					workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Bluetooth adapter state changed");
+					std::lock_guard<std::mutex> dataLock(sharedMutex);
 					bluetoothStatus = (targetState == RadioState::On) ? L"1" : L"0";
 					break;
 				}
 			}
 		} catch (const std::exception& e) {
-			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in setBluetoothStatus: %S", e.what());
+			workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Exception in setBluetoothStatus: %S", e.what());
 		} catch (...) {
-			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in setBluetoothStatus");
+			workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in setBluetoothStatus");
 		}
 		isSetBluetoothStatusRunning = false; });
 
-	setBluetoothStatusThread.detach();
+	if (!started) {
+		RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] setBluetoothStatus: could not start the worker thread");
+		isSetBluetoothStatusRunning = false;
+	}
 }
 
 /**
@@ -355,7 +487,8 @@ void toggleBluetooth(Measure* measure) {
 		RmLogF(measure->rm, LOG_WARNING, L"[Bluetooth-Plugin] toggleBluetooth operation is already running. If you often see this warning, consider increasing the update divider");
 		return;
 	}
-	std::thread toggleBluetoothThread([measure]() {
+	std::shared_ptr<WorkerContext> ctx = measure->ctx;
+	bool started = startWorker([ctx]() {
 		try {
 			std::lock_guard<std::mutex> lock(bluetoothOperationMutex);
 			Radio::RequestAccessAsync().get();
@@ -365,19 +498,23 @@ void toggleBluetooth(Measure* measure) {
 					RadioState currentState = radio.State();
 					RadioState targetState = (currentState == RadioState::On) ? RadioState::Off : RadioState::On;
 					radio.SetStateAsync(targetState).get();
-					RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Bluetooth adapter toggled");
+					workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Bluetooth adapter toggled");
+					std::lock_guard<std::mutex> dataLock(sharedMutex);
 					bluetoothStatus = (targetState == RadioState::On) ? L"1" : L"0";
 					break;
 				}
 			}
 		} catch (const std::exception& e) {
-			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in toggleBluetooth: %S", e.what());
+			workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Exception in toggleBluetooth: %S", e.what());
 		} catch (...) {
-			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in toggleBluetooth");
+			workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in toggleBluetooth");
 		}
 		isToggleBluetoothRunning = false; });
 
-	toggleBluetoothThread.detach();
+	if (!started) {
+		RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] toggleBluetooth: could not start the worker thread");
+		isToggleBluetoothRunning = false;
+	}
 }
 
 /**
@@ -390,17 +527,23 @@ void updateBluetoothStatus(Measure* measure) {
 		RmLogF(measure->rm, LOG_WARNING, L"[Bluetooth-Plugin] updateBluetoothStatus operation is already running. If you often see this warning, consider increasing the update divider");
 		return;
 	}
-	std::thread updateBluetoothStatusThread([measure]() {
+	std::shared_ptr<WorkerContext> ctx = measure->ctx;
+	bool started = startWorker([ctx]() {
 		try {
-			bluetoothStatus = getBluetoothStatus();
+			std::wstring status = getBluetoothStatus();
+			std::lock_guard<std::mutex> dataLock(sharedMutex);
+			bluetoothStatus = status;
 		} catch (const std::exception& e) {
-			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in updateBluetoothStatus: %S", e.what());
+			workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Exception in updateBluetoothStatus: %S", e.what());
 		} catch (...) {
-			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in updateBluetoothStatus");
+			workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in updateBluetoothStatus");
 		}
 		isUpdateBluetoothStatusRunning = false; });
 
-	updateBluetoothStatusThread.detach();
+	if (!started) {
+		RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] updateBluetoothStatus: could not start the worker thread");
+		isUpdateBluetoothStatusRunning = false;
+	}
 }
 
 /**
@@ -999,19 +1142,29 @@ std::tuple<bool, int8_t> fetchBatteryLevel(BluetoothLEDevice device) {
  * @param deviceId The ID of the device.
  * @param folderPath The path of the folder where the thumbnail will be saved.
  */
-void saveThumbnailInFolder(Measure* measure, winrt::hstring deviceId) {
+void saveThumbnailInFolder(const std::shared_ptr<WorkerContext>& ctx, winrt::hstring deviceId) {
 	try {
+		if (ctx->cancelled) {
+			return;
+		}
+
 		auto device = DeviceInformation::CreateFromIdAsync(deviceId).get();
+		if (!device) {
+			return;
+		}
 		auto thumbnail = device.GetThumbnailAsync().get();
+		if (!thumbnail) {
+			workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] No thumbnail for device: %s", device.Name().c_str());
+			return;
+		}
 
 		uint32_t thumbnailSize = static_cast<uint32_t>(thumbnail.Size());
 		auto buffer = winrt::Windows::Storage::Streams::Buffer(thumbnailSize);
 		thumbnail.ReadAsync(buffer, thumbnailSize, InputStreamOptions::None).get();
 
-		std::filesystem::path currentPath = std::filesystem::current_path();
 		std::wstring fileName = trim(device.Name().c_str());
 		fileName += L"_thumbnail.jpg";
-		std::filesystem::path filePath = std::filesystem::path(measure->thumbnailsFolder) / fileName;
+		std::filesystem::path filePath = std::filesystem::path(ctx->thumbnailsFolder) / fileName;
 
 		std::ofstream file(filePath, std::ios::binary);
 		if (file.is_open()) {
@@ -1020,63 +1173,76 @@ void saveThumbnailInFolder(Measure* measure, winrt::hstring deviceId) {
 			reader.ReadBytes(data);
 			file.write(reinterpret_cast<const char*>(data.data()), data.size());
 			file.close();
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Thumbnail saved: %s", filePath.c_str());
+			workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Thumbnail saved: %s", filePath.c_str());
 		} else {
-			RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] Error saving thumbnail: check if the path is correct and the folder exists.");
+			workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Error saving thumbnail: check if the path is correct and the folder exists.");
 		}
 	} catch (const std::exception& e) {
-		RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in saveThumbnailInFolder: %S", e.what());
+		workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Exception in saveThumbnailInFolder: %S", e.what());
 	} catch (...) {
-		RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in saveThumbnailInFolder");
+		workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in saveThumbnailInFolder");
 	}
 }
 
 /**
  * Lists all Bluetooth devices and Bluetooth LE devices.
+ * Runs on a worker thread; builds a local map, the caller publishes it.
  *
- * @param measure The Measure object.
+ * @param ctx The worker context of the measure that started the scan.
  * @return A map of known Bluetooth device addresses to DeviceInfo objects.
  */
-std::unordered_map<uint64_t, DeviceInfo> listBluetoothDevices(Measure* measure) {
+std::unordered_map<uint64_t, DeviceInfo> listBluetoothDevices(const std::shared_ptr<WorkerContext>& ctx) {
+	std::unordered_map<uint64_t, DeviceInfo> foundDevices;
 	try {
-		init_apartment();
-
-		deviceMap.clear();
-
 		// Find all Bluetooth devices
 		hstring selector = BluetoothDevice::GetDeviceSelector();
 		auto devices = DeviceInformation::FindAllAsync(selector).get();
 
 		for (const auto& device : devices) {
+			if (ctx->cancelled) {
+				return foundDevices;
+			}
+
 			auto bluetoothDevice = BluetoothDevice::FromIdAsync(device.Id()).get();
+			if (!bluetoothDevice) {
+				workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Skipping Bluetooth device that could not be opened: %s", device.Name().c_str());
+				continue;
+			}
 			uint64_t address = bluetoothDevice.BluetoothAddress();
 
 			std::wstring name = device.Name().c_str();
 			name = trim(name); // Remove leading and trailing whitespace
 
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Found Bluetooth device: %s", name.c_str());
+			workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Found Bluetooth device: %s", name.c_str());
 
 			// Check if the device is already in the map
-			if (deviceMap.find(address) == deviceMap.end()) {
+			if (foundDevices.find(address) == foundDevices.end()) {
 				// Device not found, add it to the map
 				DeviceInfo info;
 				info.name = name.c_str();
 				info.address = address;
 				info.id = bluetoothDevice.BluetoothDeviceId().Id().c_str();
 				info.connected = bluetoothDevice.ConnectionStatus() == BluetoothConnectionStatus::Connected;
-				info.paired = bluetoothDevice.DeviceInformation().Pairing().IsPaired();
-				info.canPair = bluetoothDevice.DeviceInformation().Pairing().CanPair();
-				auto [major, minor] = findBLCategory(bluetoothDevice.ClassOfDevice().MajorClass(), bluetoothDevice.ClassOfDevice().MinorClass());
-				info.majorCategory = major;
-				info.minorCategory = minor;
+				auto deviceInformation = bluetoothDevice.DeviceInformation();
+				info.paired = deviceInformation && deviceInformation.Pairing().IsPaired();
+				info.canPair = deviceInformation && deviceInformation.Pairing().CanPair();
+				auto classOfDevice = bluetoothDevice.ClassOfDevice();
+				if (classOfDevice) {
+					auto [major, minor] = findBLCategory(classOfDevice.MajorClass(), classOfDevice.MinorClass());
+					info.majorCategory = major;
+					info.minorCategory = minor;
+				} else {
+					info.majorCategory = L"Unknown";
+					info.minorCategory = L"Unknown";
+				}
 				info.hasBatteryLevel = false;
 				info.battery = 0;
 				info.isBluetoothLE = false;
-				deviceMap[address] = info;
+				foundDevices[address] = info;
 			}
 
-			if (measure->thumbnailsFolder != L"") {
-				saveThumbnailInFolder(measure, device.Id());
+			if (ctx->thumbnailsFolder != L"") {
+				saveThumbnailInFolder(ctx, device.Id());
 			}
 		}
 
@@ -1085,7 +1251,15 @@ std::unordered_map<uint64_t, DeviceInfo> listBluetoothDevices(Measure* measure) 
 		auto LEdevices = DeviceInformation::FindAllAsync(LEselector).get();
 
 		for (const auto& device : LEdevices) {
+			if (ctx->cancelled) {
+				return foundDevices;
+			}
+
 			auto bluetoothLEDevice = BluetoothLEDevice::FromIdAsync(device.Id()).get();
+			if (!bluetoothLEDevice) {
+				workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Skipping BluetoothLE device that could not be opened: %s", device.Name().c_str());
+				continue;
+			}
 			uint64_t address = bluetoothLEDevice.BluetoothAddress();
 
 			// Update the line where the device name is assigned to remove leading and trailing whitespace
@@ -1093,21 +1267,28 @@ std::unordered_map<uint64_t, DeviceInfo> listBluetoothDevices(Measure* measure) 
 			name = trim(name); // Remove leading and trailing whitespace
 			bool connected = bluetoothLEDevice.ConnectionStatus() == BluetoothConnectionStatus::Connected;
 
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Found BluetoothLE device: %s", name.c_str());
+			workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Found BluetoothLE device: %s", name.c_str());
 
 			// Check if the device is already in the map
-			if (deviceMap.find(address) == deviceMap.end()) {
+			if (foundDevices.find(address) == foundDevices.end()) {
 				// Device not found, add it to the map
 				DeviceInfo info;
 				info.name = name.c_str();
 				info.address = address;
 				info.id = bluetoothLEDevice.BluetoothDeviceId().Id().c_str();
 				info.connected = connected;
-				info.paired = bluetoothLEDevice.DeviceInformation().Pairing().IsPaired();
-				info.canPair = bluetoothLEDevice.DeviceInformation().Pairing().CanPair();
-				auto [major, minor] = findBLECategory(bluetoothLEDevice.Appearance().Category(), bluetoothLEDevice.Appearance().SubCategory());
-				info.majorCategory = major;
-				info.minorCategory = minor;
+				auto deviceInformation = bluetoothLEDevice.DeviceInformation();
+				info.paired = deviceInformation && deviceInformation.Pairing().IsPaired();
+				info.canPair = deviceInformation && deviceInformation.Pairing().CanPair();
+				auto appearance = bluetoothLEDevice.Appearance();
+				if (appearance) {
+					auto [major, minor] = findBLECategory(appearance.Category(), appearance.SubCategory());
+					info.majorCategory = major;
+					info.minorCategory = minor;
+				} else {
+					info.majorCategory = L"Unknown";
+					info.minorCategory = L"Unknown";
+				}
 				if (connected) {
 					auto [hasBatteryLevel, battery] = fetchBatteryLevel(bluetoothLEDevice);
 					info.hasBatteryLevel = hasBatteryLevel;
@@ -1117,11 +1298,10 @@ std::unordered_map<uint64_t, DeviceInfo> listBluetoothDevices(Measure* measure) 
 					info.battery = 0;
 				}
 				info.isBluetoothLE = true;
-				deviceMap[address] = info;
+				foundDevices[address] = info;
 			} else {
 				// Device found, update the battery level if available
-				auto& info = deviceMap[address];
-				bool connected = bluetoothLEDevice.ConnectionStatus() == BluetoothConnectionStatus::Connected;
+				auto& info = foundDevices[address];
 				if (connected) {
 					auto [hasBatteryLevel, battery] = fetchBatteryLevel(bluetoothLEDevice);
 					info.hasBatteryLevel = hasBatteryLevel;
@@ -1133,16 +1313,16 @@ std::unordered_map<uint64_t, DeviceInfo> listBluetoothDevices(Measure* measure) 
 				info.isBluetoothLE = true;
 			}
 
-			if (measure->thumbnailsFolder != L"") {
-				saveThumbnailInFolder(measure, device.Id());
+			if (ctx->thumbnailsFolder != L"") {
+				saveThumbnailInFolder(ctx, device.Id());
 			}
 		}
 	} catch (const std::exception& e) {
-		RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in listBluetoothDevices: %S", e.what());
+		workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Exception in listBluetoothDevices: %S", e.what());
 	} catch (...) {
-		RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in listBluetoothDevices");
+		workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in listBluetoothDevices");
 	}
-	return deviceMap;
+	return foundDevices;
 }
 
 /**
@@ -1152,20 +1332,28 @@ std::unordered_map<uint64_t, DeviceInfo> listBluetoothDevices(Measure* measure) 
  */
 void updateDevices(Measure* measure) {
 	if (isUpdateDevicesRunning.exchange(true)) {
-		RmLogF(measure->rm, LOG_WARNING, L"[Bluetooth-Plugin] updateDevices operation is already running. If you often see this warning, consider increasing the update divider If you often see this warning, consider increasing the update divider");
+		RmLogF(measure->rm, LOG_WARNING, L"[Bluetooth-Plugin] updateDevices operation is already running. If you often see this warning, consider increasing the update divider");
 		return;
 	}
-	std::thread updateThread = std::thread([measure]() { // launch thread as lambda expression
+	std::shared_ptr<WorkerContext> ctx = measure->ctx;
+	bool started = startWorker([ctx]() {
 		try {
 			std::lock_guard<std::mutex> lock(bluetoothOperationMutex);
 
 			auto status = getBluetoothStatus();
 			if (status == L"0") {
-				RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Cannot update devices if Bluetooth is disabled");
+				workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Cannot update devices if Bluetooth is disabled");
+				isUpdateDevicesRunning = false;
 				return;
 			}
 
-			auto devicesMap = listBluetoothDevices(measure);
+			auto devicesMap = listBluetoothDevices(ctx);
+			if (ctx->cancelled) {
+				// The measure was finalized mid-scan: the list may be partial, don't publish it
+				isUpdateDevicesRunning = false;
+				return;
+			}
+
 			std::wstringstream devicesStream;
 			std::wstringstream fileStream;
 			for (const auto& pair : devicesMap) {
@@ -1194,21 +1382,28 @@ void updateDevices(Measure* measure) {
 					<< device.isBluetoothLE << L";\n";
 			}
 
-			availableDevices = devicesStream.str(); // Set the availableDevices string to the formatted string
+			std::wstring devicesString = devicesStream.str();
+			{
+				std::lock_guard<std::mutex> dataLock(sharedMutex);
+				deviceMap = std::move(devicesMap);
+				availableDevices = devicesString; // Set the availableDevices string to the formatted string
+			}
 
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Updated devices");
-			RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Available Devices: %s", availableDevices.c_str());
+			workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Updated devices");
+			workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Available Devices: %s", devicesString.c_str());
 
 			// Write to file if the "OutputPath" field is populated
-			if (measure->outputFile != L"") {
-				RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Writing to file");
-				std::wofstream outputFile(measure->outputFile, std::wofstream::trunc);
+			if (ctx->outputFile != L"" && !ctx->cancelled) {
+				workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] Writing to file");
+				std::wofstream outputFile(ctx->outputFile, std::wofstream::trunc);
 				outputFile << fileStream.str();
 				outputFile.close();
-				RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] File written");
+				workerLog(ctx, LOG_DEBUG, L"[Bluetooth-Plugin] File written");
 			}
 
 			// Update variable of the skin if the "DevicesVariable" and "VariablesFiles" fields are populated
+			// NOTE: if re-enabled, this must run on the main thread (e.g. in Update), never here:
+			// RmExecute needs a live measure/skin and isn't safe from a worker thread.
 			/*if (measure->devicesVariable != L"" && measure->variablesFile != L"") {
 				RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] Updating DevicesVariable");
 				wstring setVariableBang = L"[!SetVariable " + measure->devicesVariable + L" \"" + availableDevices.c_str() + L"\"]";
@@ -1218,14 +1413,17 @@ void updateDevices(Measure* measure) {
 				RmLogF(measure->rm, LOG_DEBUG, L"[Bluetooth-Plugin] DevicesVariable updated");
 			}*/
 		} catch (const std::exception& e) {
-			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in updateDevices: %S", e.what());
+			workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Exception in updateDevices: %S", e.what());
 		} catch (...) {
-			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in updateDevices");
+			workerLog(ctx, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in updateDevices");
 		}
 		isUpdateDevicesRunning = false;
 		});
 
-	updateThread.detach();
+	if (!started) {
+		RmLogF(measure->rm, LOG_ERROR, L"[Bluetooth-Plugin] updateDevices: could not start the worker thread");
+		isUpdateDevicesRunning = false;
+	}
 }
 
 #pragma endregion
