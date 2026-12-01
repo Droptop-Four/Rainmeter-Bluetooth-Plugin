@@ -1,6 +1,8 @@
 #include "Measure.h"
 #include "Plugin.h"
 
+#pragma comment(lib, "runtimeobject.lib")
+
 using namespace std;
 using namespace winrt;
 using namespace Windows::Devices::Bluetooth;
