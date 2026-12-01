@@ -890,42 +890,106 @@ std::tuple<std::wstring, std::wstring> findBLECategory(uint16_t Category, uint16
  */
 std::tuple<bool, int8_t> fetchBatteryLevel(BluetoothLEDevice device) {
 	try {
-		GattDeviceServicesResult result = device.GetGattServicesAsync(BluetoothCacheMode::Uncached).get();
-		if (result.Status() == GattCommunicationStatus::Success) {
-			IVectorView<GattDeviceService> services = result.Services();
-			for (GattDeviceService service : services) {
-				auto uuid = service.Uuid();
+		auto servicesResult = device.GetGattServicesForUuidAsync(GattServiceUuids::Battery(), BluetoothCacheMode::Uncached).get();
+		if (servicesResult.Status() != GattCommunicationStatus::Success) {
+			// Fallback: try to read battery level from DeviceInformation.Properties if available
+			try {
+				auto deviceInformation = device.DeviceInformation();
+				if (!deviceInformation) {
+					return { false, 0 };
+				}
+				auto props = deviceInformation.Properties();
+				std::vector<std::wstring> candidateKeys = {
+					L"System.Devices.Aep.BatteryLevel",
+					L"System.Devices.BatteryPercentage",
+					L"System.Power.BatteryLifePercent",
+					L"System.Devices.Battery.BatteryLevel"
+				};
 
-				if (uuid == GattServiceUuids::Battery()) {
-					GattCharacteristicsResult characteristics = service.GetCharacteristicsAsync(BluetoothCacheMode::Uncached).get();
-					if (characteristics.Status() == GattCommunicationStatus::Success) {
-						IVectorView<GattCharacteristic> chars = characteristics.Characteristics();
-						for (GattCharacteristic chr : chars) {
-							auto uuid = chr.Uuid();
-
-							GattReadResult readRes = chr.ReadValueAsync(BluetoothCacheMode::Uncached).get();
-
-							if (readRes.Status() == GattCommunicationStatus::Success) {
-								DataReader reader = DataReader::FromBuffer(readRes.Value());
-								try {
-									uint8_t battery = reader.ReadByte();
-									return { true, battery };
-								} catch (const std::exception& e) {
-									RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in fetchBatteryLevel (inner): %S", e.what());
-								} catch (...) {
-									RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in fetchBatteryLevel (inner)");
+				for (const auto& key : candidateKeys) {
+					try {
+						auto val = props.Lookup(hstring(key));
+						if (val) {
+							// Try several numeric types
+							try {
+								int32_t v = winrt::unbox_value<int32_t>(val);
+								if (v >= 0 && v <= 100) {
+									RmLogF(nullptr, LOG_DEBUG, L"[Bluetooth-Plugin] fetchBatteryLevel: fallback property %s -> %d", key.c_str(), v);
+									return { true, static_cast<int8_t>(v) };
 								}
-							}
+							} catch (...) {}
+							try {
+								uint8_t v8 = winrt::unbox_value<uint8_t>(val);
+								RmLogF(nullptr, LOG_DEBUG, L"[Bluetooth-Plugin] fetchBatteryLevel: fallback property %s -> %d", key.c_str(), (int)v8);
+								return { true, static_cast<int8_t>(v8) };
+							} catch (...) {}
+							try {
+								double dv = winrt::unbox_value<double>(val);
+								int dv_i = static_cast<int>(dv);
+								if (dv_i >= 0 && dv_i <= 100) {
+									RmLogF(nullptr, LOG_DEBUG, L"[Bluetooth-Plugin] fetchBatteryLevel: fallback property %s -> %d", key.c_str(), dv_i);
+									return { true, static_cast<int8_t>(dv_i) };
+								}
+							} catch (...) {}
 						}
+					} catch (...) {
+						// property not present or not accessible; continue
+						continue;
 					}
 				}
+			} catch (const std::exception& e) {
+				RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in fetchBatteryLevel fallback: %S", e.what());
+			} catch (...) {
+				RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in fetchBatteryLevel fallback");
 			}
+
+			return { false, 0 };
+		}
+
+		auto services = servicesResult.Services();
+		if (services.Size() == 0) {
+			// No Battery service available
+			return { false, 0 };
+		}
+
+		// Take the first Battery service
+		GattDeviceService batteryService = services.GetAt(0);
+
+		// Request only the Battery Level characteristic (UUID 0x2A19)
+		auto charsResult = batteryService.GetCharacteristicsForUuidAsync(GattCharacteristicUuids::BatteryLevel()).get();
+		if (charsResult.Status() != GattCommunicationStatus::Success) {
+			return { false, 0 };
+		}
+
+		auto characteristics = charsResult.Characteristics();
+		if (characteristics.Size() == 0) {
+			return { false, 0 };
+		}
+
+		GattCharacteristic batteryChr = characteristics.GetAt(0);
+
+		// Read the characteristic value
+		auto readResult = batteryChr.ReadValueAsync(BluetoothCacheMode::Uncached).get();
+		if (readResult.Status() != GattCommunicationStatus::Success) {
+			return { false, 0 };
+		}
+
+		auto buffer = readResult.Value();
+		auto reader = DataReader::FromBuffer(buffer);
+		try {
+			uint8_t level = reader.ReadByte();
+			return { true, static_cast<int8_t>(level) };
+		} catch (const std::exception& e) {
+			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in fetchBatteryLevel (read): %S", e.what());
+		} catch (...) {
+			RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in fetchBatteryLevel (read)");
 		}
 	} catch (const std::exception& e) {
 		RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Exception in fetchBatteryLevel: %S", e.what());
 	} catch (...) {
 		RmLogF(nullptr, LOG_ERROR, L"[Bluetooth-Plugin] Unknown exception in fetchBatteryLevel");
 	}
+
 	return { false, 0 };
 }
 
