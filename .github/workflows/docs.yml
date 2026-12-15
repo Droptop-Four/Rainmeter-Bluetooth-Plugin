@@ -1,0 +1,32 @@
+name: Documentation
+
+# Builds the docs with the same strict check you run locally. Publishing is not
+# set up yet: add a deploy step once the hosting is decided.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/**"
+      - "includes/**"
+      - "zensical.toml"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "includes/**"
+      - "zensical.toml"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/docs.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run zensical build --clean --strict

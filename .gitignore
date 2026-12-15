@@ -470,3 +470,8 @@ FodyWeavers.xsd
 /BluetoothExampleSkin/img/
 # Local test tools, not published
 /tools/
+
+# Docs (Zensical)
+/site/
+.venv/
+.cache/
