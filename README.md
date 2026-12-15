@@ -15,7 +15,7 @@ Else, you can download the zip package from the latest [release](https://github.
 
 ## Documentation
 
-Head over to [https://droptop.gitbook.io/rainmeter-bluetooth-plugin](https://droptop.gitbook.io/rainmeter-bluetooth-plugin) to read the full documentation.
+Head over to [https://droptop-four.github.io/Rainmeter-Bluetooth-Plugin](https://droptop-four.github.io/Rainmeter-Bluetooth-Plugin) to read the full documentation.
 
 ## Basic Usage
 
@@ -91,7 +91,7 @@ Those are the returned properties for every device:
 - [x] Is Bluetooth LE
 - [ ] Signal strength
 
-To know more about those properties, read the [docs](https://droptop.gitbook.io/rainmeter-bluetooth-plugin/section-variables#device-properties).
+To know more about those properties, read the [docs](https://droptop-four.github.io/Rainmeter-Bluetooth-Plugin/section-variables#device-properties).
 
 ## Contributing
 
