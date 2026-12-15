@@ -2,6 +2,7 @@
 site_name = "Bluetooth plugin for Rainmeter"
 site_description = "Documentation for the Bluetooth plugin for Rainmeter"
 site_author = "Droptop Four"
+site_url = "https://droptop-four.github.io/Rainmeter-Bluetooth-Plugin/"
 
 copyright = "Copyright &copy; 2026 Droptop Four"
 
